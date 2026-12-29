@@ -63,6 +63,7 @@ douban book info 9787536692930         # 书名、ISBN 或 ID
 douban list 240962                     # 读取豆列
 
 douban login                           # 读取浏览器里已有的豆瓣登录
+douban login --password --account you@example.com   # 用账号密码登录（密码在终端隐藏输入）
 douban export -o my-movies.json        # 备份自己的看过/想看/在看（书单用 book export）
 douban book mark 2567698 --read --dry-run   # 先预览，确认后去掉 --dry-run
 ```

@@ -95,16 +95,17 @@ export function detectDefaultBrowser(): BrowserName {
 
   throw new Error('无法识别系统默认浏览器，请使用 --browser 明确指定');
 }
-export function resolveLoginLaunchCommand(
+export function resolveUrlLaunchCommand(
   platform: NodeJS.Platform,
+  url: string,
   browser?: BrowserName
 ): LoginLaunchCommand {
   if (platform === 'darwin') {
     return {
       command: 'open',
       args: browser
-        ? ['-b', MAC_BROWSER_BUNDLE_IDS[browser], DOUBAN_LOGIN_URL]
-        : [DOUBAN_LOGIN_URL]
+        ? ['-b', MAC_BROWSER_BUNDLE_IDS[browser], url]
+        : [url]
     };
   }
 
@@ -119,8 +120,8 @@ export function resolveLoginLaunchCommand(
       throw new Error(`当前平台暂不支持自动打开 ${normalizeBrowserSource(browser)}`);
     }
     return command
-      ? { command, args: [DOUBAN_LOGIN_URL] }
-      : { command: 'xdg-open', args: [DOUBAN_LOGIN_URL] };
+      ? { command, args: [url] }
+      : { command: 'xdg-open', args: [url] };
   }
 
   if (platform === 'win32') {
@@ -136,19 +137,29 @@ export function resolveLoginLaunchCommand(
     return {
       command: 'cmd',
       args: command
-        ? ['/c', 'start', '', command, DOUBAN_LOGIN_URL]
-        : ['/c', 'start', '', DOUBAN_LOGIN_URL]
+        ? ['/c', 'start', '', command, url]
+        : ['/c', 'start', '', url]
     };
   }
 
   throw new Error('当前平台暂不支持自动打开浏览器登录流程');
 }
-export function openLoginPage(options: LoginOptions): void {
-  const { command, args } = resolveLoginLaunchCommand(process.platform, options.browser);
+export function resolveLoginLaunchCommand(
+  platform: NodeJS.Platform,
+  browser?: BrowserName
+): LoginLaunchCommand {
+  return resolveUrlLaunchCommand(platform, DOUBAN_LOGIN_URL, browser);
+}
+/** Open an HTTP(S) URL in the user's browser; the caller decides which URL is safe. */
+export function openUrlInBrowser(url: string, browser?: BrowserName): void {
+  const { command, args } = resolveUrlLaunchCommand(process.platform, url, browser);
 
   const opened = spawnSync(command, args, { stdio: 'ignore' });
   if (opened.error || opened.status !== 0) {
     const message = opened.error?.message || `exit code ${opened.status ?? 'unknown'}`;
     throw new Error(`打开浏览器失败: ${message}`);
   }
+}
+export function openLoginPage(options: LoginOptions): void {
+  openUrlInBrowser(DOUBAN_LOGIN_URL, options.browser);
 }

@@ -36,6 +36,19 @@ douban login --cookie-file /path/to/cookies.txt    # 浏览器扩展导出的 Ne
 
 不要把 Cookie 写进命令行参数、环境变量、聊天或 Issue；导入用的文件也是登录凭据，用完请删除。`login --json` 不会输出任何 Cookie。
 
+也可以用豆瓣账号（邮箱或手机号）和密码登录：
+
+```bash
+douban login --password                              # 交互输入账号和密码（密码不回显）
+douban login --password --account you@example.com    # 账号写在参数里，只交互输入密码
+douban login --password --account you@example.com --password-stdin   # 从管道或重定向读取单行密码
+```
+
+- 密码只从终端隐藏输入或 `--password-stdin` 的标准输入读取；不接受命令行参数或环境变量，也不会写入配置或日志。
+- 豆瓣可能要求完成腾讯验证码：CLI 会在本机启动一个只监听 `127.0.0.1` 的一次性页面（页面里不含账号密码），并在浏览器打开；完成验证后自动带着 ticket 重试登录，最长等待 180 秒。取消、失败或超时会中止登录。
+- 如果豆瓣拒绝密码登录（例如要求扫码、验证非常用登录地点或账号状态异常），请改用浏览器登录或 Cookie 导入。
+- `--password` 不能与 `--browser`、`--profile`、`--open`、`--cookie-timeout`、`--cookie-stdin`、`--cookie-file` 同时使用；非交互场景需同时提供 `--account` 与 `--password-stdin`。
+
 ### 登录过期
 
 - 本地保存的登录 30 天后过期；剩 3 天时，账号命令会提醒你。`douban doctor` 也能看到剩余天数。
