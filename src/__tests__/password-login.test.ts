@@ -92,7 +92,7 @@ describe('password login', () => {
     await expect(auth.getOptionalSessionCookies()).resolves.toBe('dbcl2=alice:hash; ck=csrf-token');
   });
 
-  it('shows the Tencent captcha through the bridge and retries with the ticket', async () => {
+  it('shows the Tencent captcha through the bridge and retries with the ticket and bid cookie', async () => {
     const solveCaptcha = vi.fn().mockResolvedValue({ ticket: 'ticket-1', randstr: 'rand-1' });
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({
@@ -100,7 +100,7 @@ describe('password login', () => {
         message: 'captcha_required',
         description: '需要验证码',
         payload: { tc_app_id: CAPTCHA_CHALLENGE.tcAppId, touch_cap_url: CAPTCHA_CHALLENGE.touchCapUrl }
-      }))
+      }, ['bid=session-bid-1; Domain=.douban.com; Path=/']))
       .mockResolvedValueOnce(jsonResponse({ status: 'success' }, ['dbcl2="alice:hash"; Path=/']))
       .mockResolvedValueOnce(new Response(profileHtml('alice', 'Alice'), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -112,12 +112,42 @@ describe('password login', () => {
     );
 
     expect(solveCaptcha).toHaveBeenCalledWith(CAPTCHA_CHALLENGE);
-    const retryBody = new URLSearchParams(String((fetchMock.mock.calls[1]?.[1] as RequestInit).body));
+    const retryInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    const retryBody = new URLSearchParams(String(retryInit.body));
     expect(retryBody.get('ticket')).toBe('ticket-1');
     expect(retryBody.get('randstr')).toBe('rand-1');
     expect(retryBody.get('tc_app_id')).toBe(CAPTCHA_CHALLENGE.tcAppId);
     expect(retryBody.get('password')).toBe('pw');
+    expect(new Headers(retryInit.headers).get('cookie')).toContain('bid=session-bid-1');
     expect(session.accountId).toBe('alice');
+  });
+
+  it('falls back to QR login when Douban rejects password login as an uncommon location', async () => {
+    const qrSession = {
+      dbcl2: 'qr:hash',
+      cookies: 'dbcl2=qr:hash',
+      source: 'QR login',
+      accountId: 'alice',
+      accountName: 'Alice',
+      updatedAt: new Date().toISOString()
+    };
+    const fallbackToQr = vi.fn().mockResolvedValue(qrSession);
+    const logs: string[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      status: 'failed',
+      message: 'uncommon_loc_login',
+      description: '非常用登录地点'
+    })));
+    const auth = await import('../auth/index.ts');
+
+    const session = await auth.loginWithPassword(
+      { account: 'alice@example.com', password: 'pw' },
+      { fallbackToQr, log: (line) => logs.push(line) }
+    );
+
+    expect(fallbackToQr).toHaveBeenCalledOnce();
+    expect(logs.join('\n')).toContain('扫码登录');
+    expect(session).toEqual(qrSession);
   });
 
   it('reports a wrong password without echoing the password', async () => {
@@ -272,9 +302,9 @@ describe('login command password options', () => {
 
     const login = program.commands.find((command) => command.name() === 'login');
     const optionNames = login?.options.map((option) => option.long) ?? [];
-    expect(optionNames).toEqual(expect.arrayContaining(['--password', '--account', '--password-stdin']));
+    expect(optionNames).toEqual(expect.arrayContaining(['--qr', '--password', '--account', '--password-stdin']));
     expect(optionNames).not.toContain('--password-value');
-    expect(login?.description()).toBe('登录：读取浏览器里已登录的豆瓣，导入 Cookie，或用账号密码登录');
+    expect(login?.description()).toBe('登录：读取浏览器里已登录的豆瓣、扫码、账号密码或导入 Cookie');
   });
 
   it('rejects mixing password login with browser or cookie options', async () => {
@@ -293,5 +323,109 @@ describe('login command password options', () => {
     expect(process.exitCode).toBe(1);
     expect(consoleError.mock.calls.map((call) => String(call[0])).join('\n'))
       .toContain('需要与 --password 一起使用');
+
+    process.exitCode = undefined;
+    await program.parseAsync(['node', 'douban', 'login', '--qr', '--password']);
+    expect(process.exitCode).toBe(1);
+    expect(consoleError.mock.calls.map((call) => String(call[0])).join('\n'))
+      .toContain('--qr 不能与 --password');
+  });
+});
+
+describe('QR login', () => {
+  const qrImgUrl = 'https://img9.doubanio.com/dae/qrgen/v2/test-qr.png';
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  it('rejects QR image URLs outside doubanio.com', async () => {
+    const auth = await import('../auth/index.ts');
+    expect(auth.validateQrImageUrl(qrImgUrl)).toBe(qrImgUrl);
+    expect(() => auth.validateQrImageUrl('https://evil.example/qr.png')).toThrow('二维码图片地址无效');
+    expect(() => auth.validateQrImageUrl('http://img9.doubanio.com/qr.png')).toThrow('二维码图片地址无效');
+  });
+
+  it('serves the QR image locally, polls status until login and saves the session', async () => {
+    let pageUrl = '';
+    const realFetch = globalThis.fetch;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        status: 'success',
+        payload: { code: 'douban-qrlogin|abc123', img: qrImgUrl }
+      }, ['bid=qr-bid-1; Domain=.douban.com; Path=/']))
+      .mockResolvedValueOnce(new Response(fakePng, { status: 200, headers: { 'Content-Type': 'image/png' } }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { login_status: 'pending' } }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { login_status: 'scan' } }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { login_status: 'login' } }, [
+        'dbcl2="alice:qr-secret"; Domain=.douban.com; Path=/; HttpOnly',
+        'ck=qr-ck; Path=/'
+      ]))
+      .mockResolvedValueOnce(new Response(profileHtml('alice', 'Alice'), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const logs: string[] = [];
+    const auth = await import('../auth/index.ts');
+
+    let inspectedLocalPage = false;
+    const session = await auth.loginWithQr({
+      pollIntervalMs: 1,
+      timeoutMs: 5000,
+      log: (line) => logs.push(line),
+      openUrl: (url) => { pageUrl = url; },
+      sleep: async () => {
+        if (!inspectedLocalPage && pageUrl) {
+          inspectedLocalPage = true;
+          const pageRes = await realFetch(pageUrl);
+          expect(pageRes.status).toBe(200);
+          expect(await pageRes.text()).toContain('豆瓣 App 扫码登录');
+          const pngRes = await realFetch(`${pageUrl}/qr.png`);
+          expect(pngRes.status).toBe(200);
+          expect(Buffer.from(await pngRes.arrayBuffer())).toEqual(fakePng);
+          const statusRes = await realFetch(`${pageUrl}/status`);
+          expect(await statusRes.json()).toEqual({ status: 'pending' });
+          const wrongRes = await realFetch(`${new URL(pageUrl).origin}/wrong/qr.png`);
+          expect(wrongRes.status).toBe(404);
+        }
+      }
+    });
+
+    expect(inspectedLocalPage).toBe(true);
+    expect(logs.join('\n')).toContain('已扫码，请在豆瓣 App 上确认登录');
+    expect(session).toMatchObject({
+      accountId: 'alice',
+      accountName: 'Alice',
+      source: 'QR login',
+      cookies: 'dbcl2=alice:qr-secret; ck=qr-ck'
+    });
+    const imgHeaders = new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers);
+    expect(imgHeaders.get('referer')).toBe('https://accounts.douban.com/');
+    const statusHeaders = new Headers((fetchMock.mock.calls[2]?.[1] as RequestInit).headers);
+    expect(statusHeaders.get('cookie')).toContain('bid=qr-bid-1');
+    expect(existsSync(path.join(tempHome, 'storage', 'auth.json'))).toBe(true);
+  });
+
+  it('fails clearly when QR code expires or is cancelled', async () => {
+    const auth = await import('../auth/index.ts');
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { code: 'c1', img: qrImgUrl } }))
+      .mockResolvedValueOnce(new Response(fakePng, { status: 200 }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { login_status: 'cancel' } })));
+    await expect(auth.loginWithQr({
+      pollIntervalMs: 1,
+      timeoutMs: 5000,
+      log: () => undefined,
+      openUrl: () => undefined,
+      sleep: async () => undefined
+    })).rejects.toThrow('已在手机端取消扫码登录');
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { code: 'c2', img: qrImgUrl } }))
+      .mockResolvedValueOnce(new Response(fakePng, { status: 200 }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'success', payload: { login_status: 'invalid' } })));
+    await expect(auth.loginWithQr({
+      pollIntervalMs: 1,
+      timeoutMs: 5000,
+      log: () => undefined,
+      openUrl: () => undefined,
+      sleep: async () => undefined
+    })).rejects.toThrow('登录二维码已过期');
   });
 });

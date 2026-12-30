@@ -7,6 +7,7 @@ import {
   loginFromCookieFile,
   loginFromCookieStdin,
   loginWithPassword,
+  loginWithQr,
   loginWithBrowser,
   readPasswordFromStdin,
   type AuthSession,
@@ -60,24 +61,26 @@ export function registerAuthCommands(program: Command): void {
   program
     .command('login')
     .helpGroup('账号:')
-    .description('登录：读取浏览器里已登录的豆瓣，导入 Cookie，或用账号密码登录')
+    .description('登录：读取浏览器里已登录的豆瓣、扫码、账号密码或导入 Cookie')
     .option('--browser <browser>', '明确从指定浏览器读取登录态（Arc 仅 macOS）')
     .option('--profile <profile>', '指定浏览器配置目录（需配合 --browser）')
     .option('--cookie-timeout <seconds>', '浏览器 Cookie/钥匙串读取超时（1-300 秒）')
     .option('--open', '在浏览器中打开豆瓣登录页（不能与 --profile 同用）')
     .option('--cookie-stdin', '从非交互式标准输入读取单行 Cookie 请求头')
     .option('--cookie-file <path>', '从 Netscape cookies.txt 文件读取 Cookie')
+    .option('--qr', '用豆瓣 App 扫码登录（无需读取浏览器 Cookie 或钥匙串）')
     .option('--password', '用豆瓣账号和密码登录（遇到腾讯验证码时会在浏览器中打开验证页）')
     .option('--account <account>', '豆瓣账号：邮箱或手机号（配合 --password；省略时交互输入）')
     .option('--password-stdin', '从管道读取密码（配合 --password 与 --account，非交互）')
     .option('--json', '以 JSON 输出')
     .action(withErrorHandler({
       command: 'login',
-      suggestion: '也可以用 --browser 换浏览器、用 --password 账号密码登录，或用 --cookie-stdin / --cookie-file 手动导入'
+      suggestion: '也可以用 --qr 扫码登录、--browser 换浏览器、--password 账号密码登录，或用 --cookie-stdin / --cookie-file 手动导入'
     }, async (opts) => {
       const cookieStdin = Boolean(opts.cookieStdin);
       const cookieFileProvided = typeof opts.cookieFile === 'string';
       const cookieFile = cookieFileProvided ? opts.cookieFile.trim() : undefined;
+      const qrLogin = Boolean(opts.qr);
       const passwordLogin = Boolean(opts.password);
       const passwordStdin = Boolean(opts.passwordStdin);
       const accountProvided = typeof opts.account === 'string';
@@ -87,6 +90,19 @@ export function registerAuthCommands(program: Command): void {
       }
       if (!passwordLogin && (accountProvided || passwordStdin)) {
         throw new CliArgumentError('--account 和 --password-stdin 需要与 --password 一起使用');
+      }
+      if (qrLogin && (
+        passwordLogin
+        || accountProvided
+        || passwordStdin
+        || opts.browser !== undefined
+        || opts.profile !== undefined
+        || opts.open
+        || opts.cookieTimeout !== undefined
+        || cookieStdin
+        || cookieFileProvided
+      )) {
+        throw new CliArgumentError('--qr 不能与 --password、--browser、--profile、--open、--cookie-timeout、--cookie-stdin 或 --cookie-file 同时使用');
       }
       if (passwordLogin && (
         opts.browser !== undefined
@@ -110,7 +126,9 @@ export function registerAuthCommands(program: Command): void {
       }
 
       let session: AuthSession;
-      if (passwordLogin) {
+      if (qrLogin) {
+        session = await loginWithQr();
+      } else if (passwordLogin) {
         let account = accountProvided ? String(opts.account).trim() : '';
         if (!account) {
           if (!canPrompt()) {

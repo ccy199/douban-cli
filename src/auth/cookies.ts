@@ -146,6 +146,40 @@ export function buildCookieHeader(dbcl2: string, ck?: string): string {
   if (ck) parts.push(`ck=${ck}`);
   return parts.join('; ');
 }
+function setCookieLines(headers: Headers): string[] {
+  const withGetSetCookie = headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof withGetSetCookie.getSetCookie === 'function') {
+    return withGetSetCookie.getSetCookie();
+  }
+  const single = headers.get('set-cookie');
+  return single ? [single] : [];
+}
+/** Merge name=value pairs from Set-Cookie headers into a cookie map for follow-up requests. */
+export function collectResponseCookies(headers: Headers, target: Map<string, string>): void {
+  for (const line of setCookieLines(headers)) {
+    const first = line.split(';', 1)[0] ?? '';
+    const separator = first.indexOf('=');
+    if (separator <= 0) continue;
+    const name = first.slice(0, separator).trim();
+    const rawValue = first.slice(separator + 1).trim();
+    if (!name || !rawValue) continue;
+    const value = normalizeAuthCookieValue(rawValue, true);
+    if (!value) continue;
+    target.set(name, value);
+  }
+}
+/** Extract Douban auth cookies (dbcl2 and optional ck) from Set-Cookie headers or a cookie map. */
+export function authCookiesFromMap(cookies: ReadonlyMap<string, string>): ParsedAuthCookies | null {
+  const dbcl2 = cookies.get('dbcl2');
+  if (!dbcl2) return null;
+  const ck = cookies.get('ck');
+  return { dbcl2, ...(ck ? { ck } : {}) };
+}
+/** Format a cookie map as a Cookie request header. */
+export function formatCookieMap(cookies: ReadonlyMap<string, string>): string | undefined {
+  if (cookies.size === 0) return undefined;
+  return [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; ');
+}
 export function createSession(dbcl2: string, ck: string | undefined, source: string): AuthSession {
   return {
     dbcl2,
